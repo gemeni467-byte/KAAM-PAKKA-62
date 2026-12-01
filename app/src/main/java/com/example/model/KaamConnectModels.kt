@@ -84,13 +84,19 @@ enum class LocationScope {
 }
 
 data class UserSession(
+  val uid: String = "",
   val fullName: String = "",
   val phone: String = "",
+  val email: String = "",
+  val authMethod: String = "phone_pin",
   val preferredState: String = KaamConstants.DEFAULT_STATE,
   val preferredCity: String = KaamConstants.DEFAULT_CITY,
 ) {
   val isLoggedIn: Boolean
-    get() = fullName.isNotBlank() && phone.length == 10
+    get() =
+      uid.isNotBlank() &&
+        fullName.isNotBlank() &&
+        (authMethod == "google" || phone.length == 10)
 }
 
 data class WorkerProfile(
@@ -107,6 +113,8 @@ data class WorkerProfile(
   val outstationReady: Boolean = false,
   val isAvailable: Boolean = true,
   val isOnline: Boolean = false,
+  val isVerified: Boolean = false,
+  val isBlocked: Boolean = false,
   val createdAtMs: Long = 0L,
 ) {
   val isTeamLeader: Boolean
@@ -123,6 +131,8 @@ data class ContractorProfile(
   val city: String = KaamConstants.DEFAULT_CITY,
   val facilities: List<String> = emptyList(),
   val isHiring: Boolean = true,
+  val isVerified: Boolean = false,
+  val isBlocked: Boolean = false,
   val createdAtMs: Long = 0L,
 )
 

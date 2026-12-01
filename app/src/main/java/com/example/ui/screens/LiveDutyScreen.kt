@@ -97,6 +97,8 @@ import com.example.ui.theme.WhatsAppGreen
 import com.example.util.IntentUtils
 import com.example.viewmodel.KaamFilterState
 
+import com.example.model.UiStrings
+
 private enum class LiveDutyMode {
   WORKER,
   CONTRACTOR,
@@ -118,6 +120,9 @@ private data class InstantHireFormState(
 fun LiveDutyScreen(
   visibleRequests: List<LiveRequest>,
   myPostedRequests: List<LiveRequest>,
+  availableWorkersCount: Int,
+  hiringContractorsCount: Int,
+  strings: UiStrings,
   session: UserSession,
   isDutyOnline: Boolean,
   filters: KaamFilterState,
@@ -132,6 +137,8 @@ fun LiveDutyScreen(
   onCloseRequest: (String) -> Unit,
   onRequireLoginClick: () -> Unit,
   onRegisterWorkerClick: () -> Unit,
+  onNavigateToWorkers: () -> Unit,
+  onNavigateToContractors: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   var mode by rememberSaveable { mutableStateOf(LiveDutyMode.WORKER) }
@@ -144,10 +151,23 @@ fun LiveDutyScreen(
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
     item {
+      DashboardOverviewStrip(
+        liveJobsCount = visibleRequests.size,
+        availableWorkersCount = availableWorkersCount,
+        hiringContractorsCount = hiringContractorsCount,
+        strings = strings,
+        onWorkersClick = onNavigateToWorkers,
+        onContractorsClick = onNavigateToContractors,
+        onHireNowClick = { mode = LiveDutyMode.CONTRACTOR },
+      )
+    }
+
+    item {
       LiveDutyModeSwitcher(
         mode = mode,
         liveJobCount = visibleRequests.size,
         myBookingsCount = myPostedRequests.count { !it.isClosed },
+        strings = strings,
         onModeChange = { mode = it },
       )
     }
@@ -315,10 +335,85 @@ fun LiveDutyScreen(
 }
 
 @Composable
+private fun DashboardOverviewStrip(
+  liveJobsCount: Int,
+  availableWorkersCount: Int,
+  hiringContractorsCount: Int,
+  strings: UiStrings,
+  onWorkersClick: () -> Unit,
+  onContractorsClick: () -> Unit,
+  onHireNowClick: () -> Unit,
+) {
+  Row(
+    modifier = Modifier.fillMaxWidth(),
+    horizontalArrangement = Arrangement.spacedBy(8.dp),
+  ) {
+    DashboardStatCard(
+      value = liveJobsCount.toString(),
+      label = strings.liveJobsStat,
+      accentColor = AmberPrimary,
+      onClick = onHireNowClick,
+      modifier = Modifier.weight(1f),
+    )
+    DashboardStatCard(
+      value = availableWorkersCount.toString(),
+      label = strings.workersStat,
+      accentColor = EmeraldSuccess,
+      onClick = onWorkersClick,
+      modifier = Modifier.weight(1f),
+    )
+    DashboardStatCard(
+      value = hiringContractorsCount.toString(),
+      label = strings.contractorsStat,
+      accentColor = NavyDeep,
+      onClick = onContractorsClick,
+      modifier = Modifier.weight(1f),
+    )
+  }
+}
+
+@Composable
+private fun DashboardStatCard(
+  value: String,
+  label: String,
+  accentColor: Color,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  Surface(
+    onClick = onClick,
+    color = Color.White,
+    shape = RoundedCornerShape(14.dp),
+    border = BorderStroke(1.dp, SlateBorder),
+    shadowElevation = 1.dp,
+    modifier = modifier.heightIn(min = 72.dp),
+  ) {
+    Column(
+      modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+      verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+      Text(
+        text = value,
+        style = MaterialTheme.typography.headlineSmall,
+        color = accentColor,
+        fontWeight = FontWeight.Bold,
+      )
+      Text(
+        text = label,
+        style = MaterialTheme.typography.labelSmall,
+        color = SlateTextSecondary,
+        maxLines = 2,
+      )
+    }
+  }
+}
+
+@Composable
 private fun LiveDutyModeSwitcher(
   mode: LiveDutyMode,
   liveJobCount: Int,
   myBookingsCount: Int,
+  strings: UiStrings,
   onModeChange: (LiveDutyMode) -> Unit,
 ) {
   Surface(
@@ -351,7 +446,7 @@ private fun LiveDutyModeSwitcher(
           )
           Spacer(modifier = Modifier.width(6.dp))
           Text(
-            text = "Worker Duty ($liveJobCount)",
+            text = "${strings.workerDutyMode} ($liveJobCount)",
             style = MaterialTheme.typography.labelLarge,
           )
         }
@@ -377,7 +472,7 @@ private fun LiveDutyModeSwitcher(
           )
           Spacer(modifier = Modifier.width(6.dp))
           Text(
-            text = "Hire Now ($myBookingsCount)",
+            text = "${strings.hireNowMode} ($myBookingsCount)",
             style = MaterialTheme.typography.labelLarge,
           )
         }

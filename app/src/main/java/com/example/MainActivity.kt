@@ -7,17 +7,21 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.BusinessCenter
@@ -47,7 +51,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -56,13 +59,20 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.data.FirebaseProvider
+import com.example.model.AppLanguage
+import com.example.model.AppStringsProvider
 import com.example.model.MainTab
+import com.example.model.UiStrings
 import com.example.ui.components.ChangeMyCityDialog
 import com.example.ui.components.ContractorRegistrationDialog
 import com.example.ui.components.JoinLoginDialog
 import com.example.ui.components.KaamTopHeader
 import com.example.ui.components.WorkerRegistrationDialog
+import com.example.ui.screens.AdminPanelRoute
 import com.example.ui.screens.ContractorsListScreen
+import com.example.ui.screens.KaamSplashScreen
+import com.example.ui.screens.LandingLoginScreen
 import com.example.ui.screens.LiveDutyScreen
 import com.example.ui.screens.MyAccountScreen
 import com.example.ui.screens.WorkersListScreen
@@ -75,39 +85,151 @@ import com.example.ui.theme.OnCrimsonContainer
 import com.example.ui.theme.SlateBackground
 import com.example.ui.theme.SlateTextSecondary
 import com.example.util.IntentUtils
+import com.example.viewmodel.AdminViewModel
 import com.example.viewmodel.KaamConnectViewModel
+import kotlinx.coroutines.delay
+
+enum class AppLaunchStage {
+  SPLASH,
+  LANDING_LOGIN,
+  DASHBOARD,
+  ADMIN_PANEL,
+}
 
 class MainActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    FirebaseProvider.getOrInitApp(applicationContext)
     enableEdgeToEdge(
       statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
+      navigationBarStyle = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
     )
     setContent {
-      KaamConnectTheme {
-        KaamConnectApp()
+      KaamConnectRoot()
+    }
+  }
+}
+
+@Composable
+fun KaamConnectRoot(
+  viewModel: KaamConnectViewModel = viewModel(),
+  adminViewModel: AdminViewModel = viewModel(),
+) {
+  val session by viewModel.session.collectAsStateWithLifecycle()
+  val isSessionHydrated by viewModel.isSessionHydrated.collectAsStateWithLifecycle()
+  val language by viewModel.language.collectAsStateWithLifecycle()
+  val authUiState by viewModel.authUiState.collectAsStateWithLifecycle()
+  val strings = remember(language) { AppStringsProvider.get(language) }
+
+  val allWorkers by viewModel.allWorkers.collectAsStateWithLifecycle()
+  val allContractors by viewModel.allContractors.collectAsStateWithLifecycle()
+  val visibleLiveRequests by viewModel.visibleLiveRequests.collectAsStateWithLifecycle()
+
+  var launchStage by rememberSaveable { mutableStateOf(AppLaunchStage.SPLASH) }
+  var minSplashElapsed by rememberSaveable { mutableStateOf(false) }
+
+  LaunchedEffect(Unit) {
+    viewModel.checkPendingGoogleSignIn(
+      onSuccess = {
+        if (launchStage != AppLaunchStage.ADMIN_PANEL) {
+          launchStage = AppLaunchStage.DASHBOARD
+        }
+      }
+    )
+    delay(950L)
+    minSplashElapsed = true
+  }
+
+  LaunchedEffect(minSplashElapsed, isSessionHydrated) {
+    if (launchStage == AppLaunchStage.SPLASH && minSplashElapsed && isSessionHydrated) {
+      launchStage =
+        if (session.isLoggedIn) AppLaunchStage.DASHBOARD else AppLaunchStage.LANDING_LOGIN
+    }
+  }
+
+  LaunchedEffect(session.isLoggedIn, launchStage) {
+    if (launchStage == AppLaunchStage.LANDING_LOGIN && session.isLoggedIn) {
+      launchStage = AppLaunchStage.DASHBOARD
+    }
+  }
+
+  KaamConnectTheme(useHindiTypography = language == AppLanguage.HINDI) {
+    Crossfade(targetState = launchStage, label = "kaam_launch_stage") { stage ->
+      when (stage) {
+        AppLaunchStage.SPLASH -> KaamSplashScreen(strings = strings)
+
+        AppLaunchStage.LANDING_LOGIN ->
+          LandingLoginScreen(
+            strings = strings,
+            language = language,
+            authUiState = authUiState,
+            workersCount = allWorkers.count { it.isAvailable },
+            contractorsCount = allContractors.count { it.isHiring },
+            liveJobsCount = visibleLiveRequests.size,
+            onToggleLanguage = viewModel::toggleLanguage,
+            onSubmitPhonePin = { fullName, phone, pin ->
+              viewModel.loginOrRegisterWithPhonePin(
+                fullName = fullName,
+                phone = phone,
+                pin = pin,
+                onSuccess = { launchStage = AppLaunchStage.DASHBOARD },
+              )
+            },
+            onGoogleSignIn = { activity ->
+              viewModel.signInWithGoogle(
+                activity = activity,
+                onSuccess = { launchStage = AppLaunchStage.DASHBOARD },
+              )
+            },
+            onClearAuthError = viewModel::clearAuthError,
+            onBrowseGuestClick = {
+              launchStage = AppLaunchStage.DASHBOARD
+            },
+          )
+
+        AppLaunchStage.DASHBOARD ->
+          KaamConnectDashboard(
+            viewModel = viewModel,
+            strings = strings,
+            language = language,
+            onLoggedOutToLanding = { launchStage = AppLaunchStage.LANDING_LOGIN },
+            onOpenAdminPanel = { launchStage = AppLaunchStage.ADMIN_PANEL },
+          )
+
+        AppLaunchStage.ADMIN_PANEL ->
+          AdminPanelRoute(
+            adminViewModel = adminViewModel,
+            onExitToApp = { launchStage = AppLaunchStage.DASHBOARD },
+          )
       }
     }
   }
 }
 
 @Composable
-fun KaamConnectApp(
-  viewModel: KaamConnectViewModel = viewModel(),
+fun KaamConnectDashboard(
+  viewModel: KaamConnectViewModel,
+  strings: UiStrings,
+  language: AppLanguage,
+  onLoggedOutToLanding: () -> Unit,
+  onOpenAdminPanel: () -> Unit,
 ) {
   val context = LocalContext.current
   val snackbarHostState = remember { SnackbarHostState() }
 
   val session by viewModel.session.collectAsStateWithLifecycle()
   val filters by viewModel.filters.collectAsStateWithLifecycle()
+  val authUiState by viewModel.authUiState.collectAsStateWithLifecycle()
   val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
   val isDutyOnline by viewModel.isDutyOnline.collectAsStateWithLifecycle()
   val syncError by viewModel.syncError.collectAsStateWithLifecycle()
 
+  val allWorkers by viewModel.allWorkers.collectAsStateWithLifecycle()
   val filteredWorkers by viewModel.filteredWorkers.collectAsStateWithLifecycle()
   val workersLoaded by viewModel.workersLoaded.collectAsStateWithLifecycle()
   val myWorkerProfile by viewModel.myWorkerProfile.collectAsStateWithLifecycle()
 
+  val allContractors by viewModel.allContractors.collectAsStateWithLifecycle()
   val filteredContractors by viewModel.filteredContractors.collectAsStateWithLifecycle()
   val contractorsLoaded by viewModel.contractorsLoaded.collectAsStateWithLifecycle()
   val myContractorProfile by viewModel.myContractorProfile.collectAsStateWithLifecycle()
@@ -130,6 +252,12 @@ fun KaamConnectApp(
     }
   }
 
+  LaunchedEffect(session.isLoggedIn) {
+    if (session.isLoggedIn && showLoginDialog) {
+      showLoginDialog = false
+    }
+  }
+
   BackHandler(enabled = currentTab != MainTab.LIVE_DUTY) {
     currentTab = MainTab.LIVE_DUTY
   }
@@ -144,6 +272,9 @@ fun KaamConnectApp(
       topBar = {
         KaamTopHeader(
           session = session,
+          strings = strings,
+          language = language,
+          onToggleLanguage = viewModel::toggleLanguage,
           onShareClick = { IntentUtils.shareApp(context) },
           onLoginClick = {
             if (session.isLoggedIn) {
@@ -158,25 +289,27 @@ fun KaamConnectApp(
         if (!useNavigationRail) {
           KaamBottomBar(
             currentTab = currentTab,
+            strings = strings,
             onTabSelected = { currentTab = it },
           )
         }
       },
     ) { innerPadding ->
       Row(
-        modifier = Modifier.fillMaxSize().padding(innerPadding),
+        modifier =
+          Modifier.fillMaxSize()
+            .padding(innerPadding)
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
       ) {
         if (useNavigationRail) {
           KaamNavRail(
             currentTab = currentTab,
+            strings = strings,
             onTabSelected = { currentTab = it },
           )
         }
 
-        Column(
-          modifier = Modifier.fillMaxSize(),
-          horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
+        Column(modifier = Modifier.fillMaxSize()) {
           if (syncError != null) {
             Surface(
               color = CrimsonContainer,
@@ -192,13 +325,16 @@ fun KaamConnectApp(
           }
 
           Box(
-            modifier = Modifier.weight(1f).widthIn(max = 780.dp).fillMaxWidth(),
+            modifier = Modifier.weight(1f).fillMaxWidth(),
           ) {
             when (currentTab) {
               MainTab.LIVE_DUTY ->
                 LiveDutyScreen(
                   visibleRequests = visibleLiveRequests,
                   myPostedRequests = myPostedRequests,
+                  availableWorkersCount = allWorkers.count { it.isAvailable },
+                  hiringContractorsCount = allContractors.count { it.isHiring },
+                  strings = strings,
                   session = session,
                   isDutyOnline = isDutyOnline,
                   filters = filters,
@@ -216,6 +352,8 @@ fun KaamConnectApp(
                     editOwnWorker = false
                     showWorkerDialog = true
                   },
+                  onNavigateToWorkers = { currentTab = MainTab.WORKERS },
+                  onNavigateToContractors = { currentTab = MainTab.CONTRACTORS },
                 )
 
               MainTab.WORKERS ->
@@ -261,11 +399,26 @@ fun KaamConnectApp(
               MainTab.MY_ACCOUNT ->
                 MyAccountScreen(
                   session = session,
+                  strings = strings,
+                  authUiState = authUiState,
                   myWorkerProfile = myWorkerProfile,
                   myContractorProfile = myContractorProfile,
                   isDutyOnline = isDutyOnline,
-                  onLoginSubmit = { name, phone -> viewModel.loginWithMobile(name, phone) },
-                  onLogout = viewModel::logout,
+                  onSubmitPhonePin = { fullName, phone, pin ->
+                    viewModel.loginOrRegisterWithPhonePin(
+                      fullName = fullName,
+                      phone = phone,
+                      pin = pin,
+                    )
+                  },
+                  onGoogleSignIn = { activity ->
+                    viewModel.signInWithGoogle(activity = activity)
+                  },
+                  onClearAuthError = viewModel::clearAuthError,
+                  onLogout = {
+                    viewModel.logout()
+                    onLoggedOutToLanding()
+                  },
                   onEditMyCityClick = { showChangeCityDialog = true },
                   onOpenWorkerRegister = { editExisting ->
                     editOwnWorker = editExisting
@@ -278,6 +431,7 @@ fun KaamConnectApp(
                   onToggleWorkerAvailable = viewModel::toggleMyWorkerAvailability,
                   onToggleWorkerOnline = viewModel::toggleDutyOnline,
                   onToggleContractorHiring = viewModel::toggleMyContractorHiring,
+                  onOpenAdminPanel = onOpenAdminPanel,
                 )
             }
           }
@@ -289,12 +443,24 @@ fun KaamConnectApp(
   if (showLoginDialog) {
     JoinLoginDialog(
       initialSession = session,
+      authUiState = authUiState,
+      strings = strings,
       onDismiss = { showLoginDialog = false },
-      onSubmit = { fullName, phone ->
-        viewModel.loginWithMobile(fullName, phone) {
-          showLoginDialog = false
-        }
+      onSubmitPhonePin = { fullName, phone, pin ->
+        viewModel.loginOrRegisterWithPhonePin(
+          fullName = fullName,
+          phone = phone,
+          pin = pin,
+          onSuccess = { showLoginDialog = false },
+        )
       },
+      onGoogleSignIn = { activity ->
+        viewModel.signInWithGoogle(
+          activity = activity,
+          onSuccess = { showLoginDialog = false },
+        )
+      },
+      onClearAuthError = viewModel::clearAuthError,
     )
   }
 
@@ -336,9 +502,18 @@ fun KaamConnectApp(
   }
 }
 
+private fun MainTab.localizedLabel(strings: UiStrings): String =
+  when (this) {
+    MainTab.LIVE_DUTY -> strings.tabLiveDuty
+    MainTab.WORKERS -> strings.tabWorkers
+    MainTab.CONTRACTORS -> strings.tabContractors
+    MainTab.MY_ACCOUNT -> strings.tabAccount
+  }
+
 @Composable
 private fun KaamBottomBar(
   currentTab: MainTab,
+  strings: UiStrings,
   onTabSelected: (MainTab) -> Unit,
 ) {
   NavigationBar(
@@ -348,6 +523,7 @@ private fun KaamBottomBar(
   ) {
     MainTab.entries.forEach { tab ->
       val selected = currentTab == tab
+      val tabLabel = tab.localizedLabel(strings)
       val icon =
         when (tab) {
           MainTab.LIVE_DUTY -> if (selected) Icons.Rounded.Bolt else Icons.Outlined.Bolt
@@ -361,10 +537,10 @@ private fun KaamBottomBar(
       NavigationBarItem(
         selected = selected,
         onClick = { onTabSelected(tab) },
-        icon = { Icon(imageVector = icon, contentDescription = tab.label) },
+        icon = { Icon(imageVector = icon, contentDescription = tabLabel) },
         label = {
           Text(
-            text = tab.label,
+            text = tabLabel,
             style = MaterialTheme.typography.labelSmall,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -387,14 +563,17 @@ private fun KaamBottomBar(
 @Composable
 private fun KaamNavRail(
   currentTab: MainTab,
+  strings: UiStrings,
   onTabSelected: (MainTab) -> Unit,
 ) {
   NavigationRail(
     containerColor = Color.White,
+    windowInsets = WindowInsets.navigationBars,
     modifier = Modifier.fillMaxHeight(),
   ) {
     MainTab.entries.forEach { tab ->
       val selected = currentTab == tab
+      val tabLabel = tab.localizedLabel(strings)
       val icon =
         when (tab) {
           MainTab.LIVE_DUTY -> if (selected) Icons.Rounded.Bolt else Icons.Outlined.Bolt
@@ -408,10 +587,10 @@ private fun KaamNavRail(
       NavigationRailItem(
         selected = selected,
         onClick = { onTabSelected(tab) },
-        icon = { Icon(imageVector = icon, contentDescription = tab.label) },
+        icon = { Icon(imageVector = icon, contentDescription = tabLabel) },
         label = {
           Text(
-            text = tab.label,
+            text = tabLabel,
             style = MaterialTheme.typography.labelSmall,
             maxLines = 1,
           )

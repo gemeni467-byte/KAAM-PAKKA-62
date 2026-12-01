@@ -6,22 +6,289 @@ import com.example.model.ContractorProfile
 import com.example.model.KaamConstants
 import com.example.model.LiveRequest
 import com.example.model.WorkerProfile
+import com.google.firebase.firestore.DocumentReference
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
+import com.google.firebase.firestore.Source
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+
+sealed class PhonePinAuthResult {
+  data class Success(
+    val uid: String,
+    val fullName: String,
+    val phone: String,
+    val email: String,
+    val preferredState: String,
+    val preferredCity: String,
+    val isNewAccount: Boolean,
+  ) : PhonePinAuthResult()
+
+  data object WrongPin : PhonePinAuthResult()
+
+  data object MissingNameForNewUser : PhonePinAuthResult()
+
+  data object Blocked : PhonePinAuthResult()
+}
+
+data class SyncedGoogleAccount(
+  val uid: String,
+  val fullName: String,
+  val phone: String,
+  val email: String,
+  val preferredState: String,
+  val preferredCity: String,
+)
 
 class KaamConnectRepository(private val db: FirebaseFirestore) {
 
+  private val usersRef = db.collection("users")
   private val workersRef = db.collection("workers")
   private val contractorsRef = db.collection("contractors")
   private val liveRequestsRef = db.collection("live_requests")
+
+  private fun sanitizeIndianMobile(raw: String): String =
+    raw
+      .filter { it.isDigit() }
+      .replace(Regex("^91(?=\\d{10}$)"), "")
+      .replace(Regex("^0(?=\\d{10}$)"), "")
+
+  private suspend fun findExistingUserByPhone(cleanPhone: String): DocumentSnapshot? {
+    return try {
+      withTimeout(8_000L) {
+        val querySnap = usersRef.whereEqualTo("phone", cleanPhone).limit(1).get().await()
+        querySnap.documents.firstOrNull()
+          ?: usersRef.document("phone_$cleanPhone").get().await().takeIf { it.exists() }
+      }
+    } catch (ce: CancellationException) {
+      if (ce !is TimeoutCancellationException) throw ce
+      Log.w("KaamRepo", "Phone lookup timed out; falling back to local Firestore cache")
+      findCachedUserByPhone(cleanPhone)
+    } catch (e: FirebaseFirestoreException) {
+      if (e.code == FirebaseFirestoreException.Code.UNAVAILABLE) {
+        Log.w("KaamRepo", "Firestore unavailable during phone lookup; falling back to cache")
+        findCachedUserByPhone(cleanPhone)
+      } else {
+        throw e
+      }
+    }
+  }
+
+  private suspend fun findCachedUserByPhone(cleanPhone: String): DocumentSnapshot? {
+    val cachedQuery =
+      runCatching {
+        usersRef.whereEqualTo("phone", cleanPhone).limit(1).get(Source.CACHE).await()
+      }.getOrNull()
+    val fromQuery = cachedQuery?.documents?.firstOrNull()
+    if (fromQuery != null && fromQuery.exists()) return fromQuery
+    return runCatching {
+      usersRef.document("phone_$cleanPhone").get(Source.CACHE).await().takeIf { it.exists() }
+    }.getOrNull()
+  }
+
+  private suspend fun writeUserWithFastAck(
+    docRef: DocumentReference,
+    data: Map<String, Any>,
+  ) {
+    // Firestore writes synchronously to its local SQLite persistence cache and queues sync,
+    // whereas Task.await() waits for remote server ACK and can hang indefinitely on flaky networks.
+    val writeTask = docRef.set(data, SetOptions.merge())
+    writeTask.addOnFailureListener { err ->
+      Log.w("KaamRepo", "Background user write sync warning: ${err.message}")
+    }
+    try {
+      withTimeoutOrNull(3_500L) {
+        writeTask.await()
+      }
+    } catch (e: FirebaseFirestoreException) {
+      if (e.code == FirebaseFirestoreException.Code.UNAVAILABLE) {
+        Log.w("KaamRepo", "User write queued offline for sync: ${e.message}")
+      } else {
+        throw e
+      }
+    }
+  }
+
+  suspend fun authenticateWithPhonePin(
+    fullName: String,
+    phone: String,
+    pin: String,
+    defaultState: String,
+    defaultCity: String,
+  ): Result<PhonePinAuthResult> = runCatchingSafe {
+    val cleanPhone = sanitizeIndianMobile(phone)
+    require(cleanPhone.matches(Regex("^\\d{10}$"))) { "कृपया 10 अंकों का सही मोबाइल नंबर डालें।" }
+    val cleanPin = pin.filter { it.isDigit() }
+    require(cleanPin.length in 4..6) { "Enter a 4 to 6 digit numeric PIN." }
+
+    val existingDoc = findExistingUserByPhone(cleanPhone)
+
+    if (existingDoc != null && existingDoc.exists()) {
+      if (existingDoc.getBoolean("isBlocked") == true) {
+        return@runCatchingSafe PhonePinAuthResult.Blocked
+      }
+      val storedPin = existingDoc.getString("pin").orEmpty()
+      if (storedPin.isNotBlank() && storedPin != cleanPin) {
+        return@runCatchingSafe PhonePinAuthResult.WrongPin
+      }
+
+      val resolvedName =
+        existingDoc.getString("fullName").orEmpty().ifBlank {
+          fullName.trim().ifBlank { "Kaam Connect User" }
+        }
+      val resolvedUid = existingDoc.getString("uid").orEmpty().ifBlank { existingDoc.id }
+      val resolvedEmail = existingDoc.getString("email").orEmpty()
+      val resolvedState =
+        existingDoc.getString("preferredState").orEmpty().ifBlank {
+          defaultState.ifBlank { KaamConstants.DEFAULT_STATE }
+        }
+      val resolvedCity =
+        existingDoc.getString("preferredCity").orEmpty().ifBlank {
+          defaultCity.ifBlank { KaamConstants.DEFAULT_CITY }
+        }
+
+      val updates =
+        mutableMapOf<String, Any>(
+          "phone" to cleanPhone,
+          "lastLoginAt" to FieldValue.serverTimestamp(),
+          "authMethod" to "phone_pin",
+        )
+      if (storedPin.isBlank()) {
+        updates["pin"] = cleanPin
+      }
+      if (existingDoc.getString("fullName").isNullOrBlank() && fullName.trim().isNotBlank()) {
+        updates["fullName"] = fullName.trim()
+      }
+      writeUserWithFastAck(usersRef.document(existingDoc.id), updates)
+
+      PhonePinAuthResult.Success(
+        uid = resolvedUid,
+        fullName = resolvedName,
+        phone = cleanPhone,
+        email = resolvedEmail,
+        preferredState = resolvedState,
+        preferredCity = resolvedCity,
+        isNewAccount = false,
+      )
+    } else {
+      val trimmedName = fullName.trim()
+      if (trimmedName.length < 2) {
+        return@runCatchingSafe PhonePinAuthResult.MissingNameForNewUser
+      }
+      val docId = "phone_$cleanPhone"
+      val stateToSave = defaultState.ifBlank { KaamConstants.DEFAULT_STATE }
+      val cityToSave = defaultCity.ifBlank { KaamConstants.DEFAULT_CITY }
+      val payload =
+        mapOf(
+          "uid" to docId,
+          "fullName" to trimmedName,
+          "phone" to cleanPhone,
+          "pin" to cleanPin,
+          "authMethod" to "phone_pin",
+          "preferredState" to stateToSave,
+          "preferredCity" to cityToSave,
+          "createdAt" to FieldValue.serverTimestamp(),
+          "lastLoginAt" to FieldValue.serverTimestamp(),
+        )
+      writeUserWithFastAck(usersRef.document(docId), payload)
+
+      PhonePinAuthResult.Success(
+        uid = docId,
+        fullName = trimmedName,
+        phone = cleanPhone,
+        email = "",
+        preferredState = stateToSave,
+        preferredCity = cityToSave,
+        isNewAccount = true,
+      )
+    }
+  }
+
+  suspend fun syncGoogleUserAccount(
+    uid: String,
+    fullName: String,
+    email: String,
+    phone: String,
+    defaultState: String,
+    defaultCity: String,
+  ): Result<SyncedGoogleAccount> = runCatchingSafe {
+    require(uid.isNotBlank()) { "Google user UID is missing." }
+    val cleanPhone = phone.filter { it.isDigit() }.takeLast(10)
+    val docRef = usersRef.document(uid)
+    val existing = docRef.get().await()
+    if (existing.exists() && existing.getBoolean("isBlocked") == true) {
+      throw IllegalStateException("आपका खाता एडमिन द्वारा ब्लॉक किया गया है (Account blocked by Admin).")
+    }
+
+    val resolvedPhone =
+      existing.getString("phone").orEmpty().filter { it.isDigit() }.takeLast(10).ifBlank {
+        if (cleanPhone.length == 10) cleanPhone else ""
+      }
+    val resolvedName =
+      existing.getString("fullName").orEmpty().ifBlank {
+        fullName.trim().ifBlank { email.substringBefore("@").ifBlank { "Kaam Connect User" } }
+      }
+    val resolvedState =
+      existing.getString("preferredState").orEmpty().ifBlank {
+        defaultState.ifBlank { KaamConstants.DEFAULT_STATE }
+      }
+    val resolvedCity =
+      existing.getString("preferredCity").orEmpty().ifBlank {
+        defaultCity.ifBlank { KaamConstants.DEFAULT_CITY }
+      }
+
+    val payload =
+      mutableMapOf<String, Any>(
+        "uid" to uid,
+        "fullName" to resolvedName,
+        "email" to email.trim(),
+        "authMethod" to "google",
+        "preferredState" to resolvedState,
+        "preferredCity" to resolvedCity,
+        "lastLoginAt" to FieldValue.serverTimestamp(),
+      )
+    if (resolvedPhone.length == 10) {
+      payload["phone"] = resolvedPhone
+    }
+    if (!existing.exists()) {
+      payload["createdAt"] = FieldValue.serverTimestamp()
+    }
+    writeUserWithFastAck(docRef, payload)
+
+    SyncedGoogleAccount(
+      uid = uid,
+      fullName = resolvedName,
+      phone = resolvedPhone,
+      email = email.trim(),
+      preferredState = resolvedState,
+      preferredCity = resolvedCity,
+    )
+  }
+
+  suspend fun updateUserAccountMetadata(
+    uid: String,
+    phone: String? = null,
+    preferredState: String? = null,
+    preferredCity: String? = null,
+  ): Result<Unit> = runCatchingSafe {
+    if (uid.isBlank()) return@runCatchingSafe
+    val updates = mutableMapOf<String, Any>("lastLoginAt" to FieldValue.serverTimestamp())
+    val cleanPhone = phone?.filter { it.isDigit() }?.takeLast(10).orEmpty()
+    if (cleanPhone.length == 10) updates["phone"] = cleanPhone
+    if (!preferredState.isNullOrBlank()) updates["preferredState"] = preferredState.trim()
+    if (!preferredCity.isNullOrBlank()) updates["preferredCity"] = preferredCity.trim()
+    usersRef.document(uid).set(updates, SetOptions.merge()).await()
+  }
 
   fun observeWorkers(): Flow<List<WorkerProfile>> = callbackFlow {
     val registration =
@@ -333,9 +600,24 @@ class KaamConnectRepository(private val db: FirebaseFirestore) {
     runCatchingSafe {
       require(requestId.isNotBlank()) { "Invalid request ID." }
       val identifier = reporterPhone.ifBlank { "anonymous" }
-      liveRequestsRef
-        .document(requestId)
-        .update("reportedByPhones", FieldValue.arrayUnion(identifier))
+      val docRef = liveRequestsRef.document(requestId)
+      val snap = docRef.get().await()
+      docRef.update("reportedByPhones", FieldValue.arrayUnion(identifier)).await()
+      val contractorName = snap.getString("contractorName").orEmpty()
+      val skill = snap.getString("skill").orEmpty()
+      val city = snap.getString("city").orEmpty()
+      db.collection("complaints")
+        .add(
+          mapOf(
+            "reporterName" to if (identifier == "anonymous") "App User" else "Mobile $identifier",
+            "reporterPhone" to identifier,
+            "targetInfo" to listOf(contractorName, skill, city).filter { it.isNotBlank() }.joinToString(" • "),
+            "reason" to "User reported Live Duty post",
+            "status" to "Pending",
+            "requestId" to requestId,
+            "createdAt" to FieldValue.serverTimestamp(),
+          )
+        )
         .await()
     }
 
@@ -365,6 +647,8 @@ class KaamConnectRepository(private val db: FirebaseFirestore) {
         (doc.getBoolean("outstationReady") ?: doc.getBoolean("outstation")) ?: false,
       isAvailable = doc.getBoolean("isAvailable") ?: true,
       isOnline = doc.getBoolean("isOnline") ?: false,
+      isVerified = doc.getBoolean("isVerified") ?: false,
+      isBlocked = doc.getBoolean("isBlocked") ?: false,
       createdAtMs = extractTimestampMillis(doc, "createdAt"),
     )
   }
@@ -389,6 +673,8 @@ class KaamConnectRepository(private val db: FirebaseFirestore) {
       city = doc.getString("city").orEmpty().ifBlank { KaamConstants.DEFAULT_CITY },
       facilities = facilities,
       isHiring = doc.getBoolean("isHiring") ?: true,
+      isVerified = doc.getBoolean("isVerified") ?: false,
+      isBlocked = doc.getBoolean("isBlocked") ?: false,
       createdAtMs = extractTimestampMillis(doc, "createdAt"),
     )
   }
@@ -448,7 +734,11 @@ class KaamConnectRepository(private val db: FirebaseFirestore) {
     } catch (ce: CancellationException) {
       throw ce
     } catch (t: Throwable) {
-      Log.e("KaamRepo", "Firestore operation failed", t)
+      if (t is FirebaseFirestoreException && t.code == FirebaseFirestoreException.Code.UNAVAILABLE) {
+        Log.w("KaamRepo", "Firestore client offline: ${t.message}")
+      } else {
+        Log.e("KaamRepo", "Firestore operation failed", t)
+      }
       Result.failure(t)
     }
   }

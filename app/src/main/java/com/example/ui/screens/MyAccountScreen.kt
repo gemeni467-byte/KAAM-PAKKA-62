@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.app.Activity
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -19,6 +20,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.BusinessCenter
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Engineering
@@ -50,11 +52,15 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.rounded.VerifiedUser
 import com.example.model.ContractorProfile
 import com.example.model.KaamConstants
+import com.example.model.UiStrings
 import com.example.model.UserSession
 import com.example.model.WorkerProfile
+import com.example.ui.components.DualAuthSection
 import com.example.ui.components.StatusPill
+import com.example.viewmodel.AuthUiState
 import com.example.ui.theme.AmberContainer
 import com.example.ui.theme.AmberPrimary
 import com.example.ui.theme.CrimsonBusy
@@ -74,10 +80,14 @@ import com.example.util.IntentUtils
 @Composable
 fun MyAccountScreen(
   session: UserSession,
+  strings: UiStrings,
+  authUiState: AuthUiState,
   myWorkerProfile: WorkerProfile?,
   myContractorProfile: ContractorProfile?,
   isDutyOnline: Boolean,
-  onLoginSubmit: (fullName: String, phone: String) -> Unit,
+  onSubmitPhonePin: (fullName: String, phone: String, pin: String) -> Unit,
+  onGoogleSignIn: (Activity?) -> Unit,
+  onClearAuthError: () -> Unit,
   onLogout: () -> Unit,
   onEditMyCityClick: () -> Unit,
   onOpenWorkerRegister: (editExisting: Boolean) -> Unit,
@@ -85,6 +95,7 @@ fun MyAccountScreen(
   onToggleWorkerAvailable: (Boolean) -> Unit,
   onToggleWorkerOnline: (Boolean) -> Unit,
   onToggleContractorHiring: (Boolean) -> Unit,
+  onOpenAdminPanel: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
@@ -96,7 +107,13 @@ fun MyAccountScreen(
   ) {
     if (!session.isLoggedIn) {
       item {
-        MobileLoginCard(onSubmit = onLoginSubmit)
+        MobileLoginCard(
+          strings = strings,
+          authUiState = authUiState,
+          onSubmitPhonePin = onSubmitPhonePin,
+          onGoogleSignIn = onGoogleSignIn,
+          onClearAuthError = onClearAuthError,
+        )
       }
     } else {
       item {
@@ -115,7 +132,10 @@ fun MyAccountScreen(
               horizontalArrangement = Arrangement.SpaceBetween,
               verticalAlignment = Alignment.CenterVertically,
             ) {
-              Row(verticalAlignment = Alignment.CenterVertically) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f),
+              ) {
                 Icon(
                   imageVector = Icons.Rounded.Person,
                   contentDescription = null,
@@ -124,22 +144,49 @@ fun MyAccountScreen(
                 Spacer(modifier = Modifier.width(10.dp))
                 Column {
                   Text(
-                    text = session.fullName,
+                    text = "स्वागत है, ${session.fullName}",
                     style = MaterialTheme.typography.titleLarge,
                     color = Color.White,
+                    fontWeight = FontWeight.Bold,
                   )
-                  Text(
-                    text = "+91 ${session.phone}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = Color(0xFFCBD5E1),
+                  if (session.phone.isNotBlank()) {
+                    Text(
+                      text = "+91 ${session.phone}",
+                      style = MaterialTheme.typography.bodyMedium,
+                      color = Color(0xFFCBD5E1),
+                    )
+                  }
+                  if (session.email.isNotBlank()) {
+                    Text(
+                      text = session.email,
+                      style = MaterialTheme.typography.bodySmall,
+                      color = Color(0xFFCBD5E1),
+                    )
+                  }
+                  Spacer(modifier = Modifier.height(6.dp))
+                  StatusPill(
+                    text =
+                      if (session.authMethod == "google") strings.googleAccount
+                      else strings.verifiedAccount,
+                    containerColor = EmeraldContainer,
+                    contentColor = OnEmeraldContainer,
+                    dotColor = EmeraldSuccess,
                   )
                 }
               }
 
-              TextButton(
+              Spacer(modifier = Modifier.width(8.dp))
+
+              Button(
                 onClick = onLogout,
-                colors = ButtonDefaults.textButtonColors(contentColor = AmberContainer),
-                modifier = Modifier.testTag("account_logout_button"),
+                colors =
+                  ButtonDefaults.buttonColors(
+                    containerColor = CrimsonBusy,
+                    contentColor = Color.White,
+                  ),
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                modifier = Modifier.heightIn(min = 48.dp).testTag("account_logout_button"),
               ) {
                 Icon(
                   imageVector = Icons.AutoMirrored.Rounded.Logout,
@@ -147,7 +194,7 @@ fun MyAccountScreen(
                   modifier = Modifier.size(18.dp),
                 )
                 Spacer(modifier = Modifier.width(4.dp))
-                Text("Logout")
+                Text("Logout", style = MaterialTheme.typography.labelLarge)
               }
             }
 
@@ -499,17 +546,69 @@ fun MyAccountScreen(
         }
       }
     }
+
+    // Layer 1 Public Admin Security Gate Entry
+    item {
+      Surface(
+        color = SlateSurfaceVariant,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, NavyDeep.copy(alpha = 0.25f)),
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Column(
+          modifier = Modifier.padding(16.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Text(
+            text = "Owner & Staff Administration",
+            style = MaterialTheme.typography.titleSmall,
+            color = NavyDeep,
+            fontWeight = FontWeight.Bold,
+          )
+          Text(
+            text = "Protected by Master Owner Password & Staff PIN lock gate.",
+            style = MaterialTheme.typography.bodySmall,
+            color = SlateTextSecondary,
+          )
+          Button(
+            onClick = onOpenAdminPanel,
+            colors =
+              ButtonDefaults.buttonColors(
+                containerColor = NavyDeep,
+                contentColor = Color.White,
+              ),
+            shape = RoundedCornerShape(12.dp),
+            modifier =
+              Modifier.fillMaxWidth()
+                .heightIn(min = 52.dp)
+                .testTag("open_admin_panel_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.AdminPanelSettings,
+              contentDescription = null,
+              modifier = Modifier.size(20.dp),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+              text = "Admin Panel / एडमिन पैनल",
+              style = MaterialTheme.typography.labelLarge,
+              fontWeight = FontWeight.Bold,
+            )
+          }
+        }
+      }
+    }
   }
 }
 
 @Composable
 private fun MobileLoginCard(
-  onSubmit: (fullName: String, phone: String) -> Unit,
+  strings: UiStrings,
+  authUiState: AuthUiState,
+  onSubmitPhonePin: (fullName: String, phone: String, pin: String) -> Unit,
+  onGoogleSignIn: (Activity?) -> Unit,
+  onClearAuthError: () -> Unit,
 ) {
-  var fullName by remember { mutableStateOf("") }
-  var phone by remember { mutableStateOf("") }
-  var errorText by remember { mutableStateOf<String?>(null) }
-
   Surface(
     color = Color.White,
     shape = RoundedCornerShape(18.dp),
@@ -522,65 +621,23 @@ private fun MobileLoginCard(
       verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
       Text(
-        text = "Join / Login with Mobile Number",
+        text = strings.loginTitle,
         style = MaterialTheme.typography.headlineSmall,
       )
       Text(
-        text =
-          "No email or password needed. Your Worker Profile, Contractor Profile, and Live Bookings sync automatically by your mobile number.",
+        text = strings.loginSubtitle,
         style = MaterialTheme.typography.bodyMedium,
         color = SlateTextSecondary,
       )
 
-      OutlinedTextField(
-        value = fullName,
-        onValueChange = {
-          fullName = it
-          errorText = null
-        },
-        label = { Text("Full Name *") },
-        placeholder = { Text("e.g. Vikram Kumar") },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth().testTag("account_login_name"),
+      DualAuthSection(
+        authUiState = authUiState,
+        strings = strings,
+        testTagPrefix = "account_auth",
+        onSubmitPhonePin = onSubmitPhonePin,
+        onGoogleSignIn = onGoogleSignIn,
+        onClearError = onClearAuthError,
       )
-
-      OutlinedTextField(
-        value = phone,
-        onValueChange = { v ->
-          phone = v.filter { it.isDigit() }.take(10)
-          errorText = null
-        },
-        label = { Text("10-Digit Indian Mobile Number *") },
-        prefix = { Text("+91 ") },
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth().testTag("account_login_phone"),
-      )
-
-      if (errorText != null) {
-        Text(
-          text = errorText!!,
-          style = MaterialTheme.typography.bodySmall,
-          color = CrimsonBusy,
-        )
-      }
-
-      Spacer(modifier = Modifier.height(2.dp))
-
-      Button(
-        onClick = {
-          when {
-            fullName.trim().length < 2 -> errorText = "Please enter your Full Name."
-            phone.length != 10 -> errorText = "Please enter a valid 10-digit mobile number."
-            else -> onSubmit(fullName.trim(), phone)
-          }
-        },
-        colors = ButtonDefaults.buttonColors(containerColor = NavyDeep),
-        shape = RoundedCornerShape(12.dp),
-        modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp).testTag("account_login_submit"),
-      ) {
-        Text("Join / Login Now", style = MaterialTheme.typography.labelLarge)
-      }
     }
   }
 }

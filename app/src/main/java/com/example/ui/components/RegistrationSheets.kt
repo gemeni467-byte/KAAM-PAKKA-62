@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import android.app.Activity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -47,8 +48,11 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.model.ContractorProfile
 import com.example.model.KaamConstants
+import com.example.model.UiStrings
 import com.example.model.UserSession
 import com.example.model.WorkerProfile
+import com.example.viewmodel.AuthUiState
+import com.example.viewmodel.PhonePinValidator
 import com.example.ui.theme.AmberContainer
 import com.example.ui.theme.AmberPrimary
 import com.example.ui.theme.EmeraldSuccess
@@ -90,81 +94,56 @@ private data class ContractorFormState(
 @Composable
 fun JoinLoginDialog(
   initialSession: UserSession,
+  authUiState: AuthUiState,
+  strings: UiStrings,
   onDismiss: () -> Unit,
-  onSubmit: (fullName: String, phone: String) -> Unit,
+  onSubmitPhonePin: (fullName: String, phone: String, pin: String) -> Unit,
+  onGoogleSignIn: (Activity?) -> Unit,
+  onClearAuthError: () -> Unit,
 ) {
-  var fullName by remember { mutableStateOf(initialSession.fullName) }
-  var phone by remember { mutableStateOf(initialSession.phone) }
-  var errorText by remember { mutableStateOf<String?>(null) }
-
   AlertDialog(
-    onDismissRequest = onDismiss,
+    onDismissRequest = {
+      onClearAuthError()
+      onDismiss()
+    },
     title = {
       Text(
-        text = "Join / Login with Mobile Number",
+        text = strings.loginTitle,
         style = MaterialTheme.typography.titleLarge,
       )
     },
     text = {
-      Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+      Column(
+        modifier = Modifier.verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
         Text(
-          text = "Enter your Full Name and 10-digit Indian mobile number to sync your profiles and bookings.",
+          text = strings.loginSubtitle,
           style = MaterialTheme.typography.bodyMedium,
           color = SlateTextSecondary,
         )
-        OutlinedTextField(
-          value = fullName,
-          onValueChange = {
-            fullName = it
-            errorText = null
-          },
-          label = { Text("Full Name") },
-          placeholder = { Text("e.g. Rajesh Kumar") },
-          singleLine = true,
-          modifier = Modifier.fillMaxWidth().testTag("login_name_input"),
+        DualAuthSection(
+          authUiState = authUiState,
+          strings = strings,
+          initialName = initialSession.fullName,
+          initialPhone = initialSession.phone,
+          testTagPrefix = "dialog_auth",
+          onSubmitPhonePin = onSubmitPhonePin,
+          onGoogleSignIn = onGoogleSignIn,
+          onClearError = onClearAuthError,
         )
-        OutlinedTextField(
-          value = phone,
-          onValueChange = { input ->
-            val digits = input.filter { it.isDigit() }.take(10)
-            phone = digits
-            errorText = null
-          },
-          label = { Text("10-Digit Mobile Number") },
-          placeholder = { Text("e.g. 9876543210") },
-          prefix = { Text("+91 ") },
-          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-          singleLine = true,
-          modifier = Modifier.fillMaxWidth().testTag("login_phone_input"),
-        )
-        if (errorText != null) {
-          Text(
-            text = errorText!!,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.error,
-          )
-        }
       }
     },
-    confirmButton = {
-      Button(
-        onClick = {
-          if (fullName.trim().length < 2) {
-            errorText = "Please enter your full name."
-          } else if (phone.length != 10) {
-            errorText = "Mobile number must be exactly 10 digits."
-          } else {
-            onSubmit(fullName.trim(), phone)
-          }
-        },
-        colors = ButtonDefaults.buttonColors(containerColor = NavyDeep),
-        modifier = Modifier.testTag("login_submit_button"),
-      ) {
-        Text("Continue")
-      }
-    },
+    confirmButton = {},
     dismissButton = {
-      TextButton(onClick = onDismiss) { Text("Cancel") }
+      TextButton(
+        onClick = {
+          onClearAuthError()
+          onDismiss()
+        }
+      ) {
+        Text("Cancel")
+      }
     },
   )
 }
@@ -305,7 +284,7 @@ fun WorkerRegistrationDialog(
         OutlinedTextField(
           value = form.phone,
           onValueChange = { v ->
-            val digits = v.filter { it.isDigit() }.take(10)
+            val digits = PhonePinValidator.sanitizeIndianMobile(v).take(10)
             form = form.copy(phone = digits)
           },
           label = { Text("10-Digit Mobile Number *") },
@@ -622,7 +601,7 @@ fun ContractorRegistrationDialog(
         OutlinedTextField(
           value = form.phone,
           onValueChange = { v ->
-            val digits = v.filter { it.isDigit() }.take(10)
+            val digits = PhonePinValidator.sanitizeIndianMobile(v).take(10)
             form = form.copy(phone = digits)
           },
           label = { Text("10-Digit Mobile Number *") },

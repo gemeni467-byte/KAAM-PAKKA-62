@@ -66,8 +66,17 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.ui.res.painterResource
+import com.example.R
+import com.example.model.AppLanguage
 import com.example.model.KaamConstants
 import com.example.model.LocationScope
+import com.example.model.UiStrings
 import com.example.model.UserSession
 import com.example.ui.theme.AmberBright
 import com.example.ui.theme.AmberContainer
@@ -88,6 +97,9 @@ import com.example.ui.theme.WhatsAppGreen
 @Composable
 fun KaamTopHeader(
   session: UserSession,
+  strings: UiStrings,
+  language: AppLanguage,
+  onToggleLanguage: () -> Unit,
   onShareClick: () -> Unit,
   onLoginClick: () -> Unit,
   modifier: Modifier = Modifier,
@@ -101,8 +113,10 @@ fun KaamTopHeader(
     Column(
       modifier =
         Modifier.fillMaxWidth()
-          .windowInsetsPadding(WindowInsets.statusBars)
-          .padding(horizontal = 16.dp, vertical = 12.dp)
+          .windowInsetsPadding(
+            WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+          )
+          .padding(horizontal = 16.dp, vertical = 10.dp)
     ) {
       Row(
         modifier = Modifier.fillMaxWidth(),
@@ -113,31 +127,22 @@ fun KaamTopHeader(
           verticalAlignment = Alignment.CenterVertically,
           modifier = Modifier.weight(1f),
         ) {
-          Box(
-            modifier =
-              Modifier.size(38.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(AmberBright),
-            contentAlignment = Alignment.Center,
-          ) {
-            Icon(
-              imageVector = Icons.Rounded.Engineering,
-              contentDescription = "Kaam Connect Logo",
-              tint = NavyDeep,
-              modifier = Modifier.size(22.dp),
-            )
-          }
+          Image(
+            painter = painterResource(id = R.drawable.kaam_connect_icon_clean),
+            contentDescription = "Kaam Connect Logo",
+            modifier = Modifier.size(38.dp).clip(RoundedCornerShape(10.dp)),
+          )
           Spacer(modifier = Modifier.width(10.dp))
           Column {
             Text(
-              text = "Kaam Connect",
+              text = strings.appName,
               style = MaterialTheme.typography.titleLarge,
               color = Color.White,
               maxLines = 1,
               overflow = TextOverflow.Ellipsis,
             )
             Text(
-              text = "Direct Work, Direct Contact — No Middleman",
+              text = strings.tagline,
               style = MaterialTheme.typography.bodySmall,
               color = Color(0xFFCBD5E1),
               maxLines = 1,
@@ -150,17 +155,43 @@ fun KaamTopHeader(
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+          Surface(
+            onClick = onToggleLanguage,
+            color = NavySurface,
+            contentColor = Color.White,
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, NavyMuted),
+            modifier = Modifier.heightIn(min = 42.dp).testTag("header_language_toggle"),
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.Translate,
+                contentDescription = "Switch Language",
+                tint = AmberBright,
+                modifier = Modifier.size(16.dp),
+              )
+              Spacer(modifier = Modifier.width(4.dp))
+              Text(
+                text = if (language == AppLanguage.ENGLISH) "हिं" else "EN",
+                style = MaterialTheme.typography.labelLarge,
+              )
+            }
+          }
+
           IconButton(
             onClick = onShareClick,
             modifier =
-              Modifier.size(44.dp)
+              Modifier.size(42.dp)
                 .clip(RoundedCornerShape(10.dp))
                 .background(NavySurface)
                 .testTag("header_share_button"),
           ) {
             Icon(
               imageVector = Icons.Rounded.Share,
-              contentDescription = "Share App",
+              contentDescription = strings.shareApp,
               tint = AmberBright,
               modifier = Modifier.size(20.dp),
             )
@@ -172,10 +203,10 @@ fun KaamTopHeader(
             contentColor = if (session.isLoggedIn) Color.White else NavyDeep,
             shape = RoundedCornerShape(10.dp),
             border = if (session.isLoggedIn) BorderStroke(1.dp, NavyMuted) else null,
-            modifier = Modifier.heightIn(min = 44.dp).testTag("header_login_button"),
+            modifier = Modifier.heightIn(min = 42.dp).testTag("header_login_button"),
           ) {
             Row(
-              modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
               verticalAlignment = Alignment.CenterVertically,
             ) {
               Icon(
@@ -183,17 +214,18 @@ fun KaamTopHeader(
                 contentDescription = "Account",
                 modifier = Modifier.size(16.dp),
               )
-              Spacer(modifier = Modifier.width(6.dp))
+              Spacer(modifier = Modifier.width(5.dp))
               Text(
                 text =
                   if (session.isLoggedIn) {
-                    session.fullName.substringBefore(" ").take(12)
+                    session.fullName.trim().substringBefore(" ").ifBlank { "Account" }.take(12)
                   } else {
-                    "Join / Login"
+                    strings.joinLogin
                   },
-                style = MaterialTheme.typography.labelLarge,
+                style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
               )
             }
           }

@@ -277,12 +277,25 @@ fun ContractorCard(
           }
         }
         Spacer(modifier = Modifier.width(8.dp))
-        StatusPill(
-          text = if (contractor.isHiring) "Hiring ON" else "Hiring OFF",
-          containerColor = if (contractor.isHiring) EmeraldContainer else SlateSurfaceVariant,
-          contentColor = if (contractor.isHiring) OnEmeraldContainer else SlateTextMuted,
-          dotColor = if (contractor.isHiring) EmeraldSuccess else SlateTextMuted,
-        )
+        Column(
+          horizontalAlignment = Alignment.End,
+          verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          StatusPill(
+            text = if (contractor.isHiring) "Hiring ON" else "Hiring OFF",
+            containerColor = if (contractor.isHiring) EmeraldContainer else SlateSurfaceVariant,
+            contentColor = if (contractor.isHiring) OnEmeraldContainer else SlateTextMuted,
+            dotColor = if (contractor.isHiring) EmeraldSuccess else SlateTextMuted,
+          )
+          if (contractor.isVerified) {
+            StatusPill(
+              text = "✓ Verified",
+              containerColor = EmeraldContainer,
+              contentColor = OnEmeraldContainer,
+              dotColor = EmeraldSuccess,
+            )
+          }
+        }
       }
 
       if (contractor.tradesNeeded.isNotEmpty()) {

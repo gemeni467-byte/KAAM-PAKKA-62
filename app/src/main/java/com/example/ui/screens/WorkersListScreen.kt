@@ -280,6 +280,14 @@ fun WorkerCard(
               containerColor = AmberContainer,
               contentColor = OnAmberContainer,
             )
+            if (worker.isVerified) {
+              StatusPill(
+                text = "✓ Verified",
+                containerColor = EmeraldContainer,
+                contentColor = OnEmeraldContainer,
+                dotColor = EmeraldSuccess,
+              )
+            }
             if (worker.isTeamLeader) {
               Surface(
                 color = SlateSurfaceVariant,

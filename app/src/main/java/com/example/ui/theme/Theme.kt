@@ -44,10 +44,13 @@ val KaamShapes =
   )
 
 @Composable
-fun KaamConnectTheme(content: @Composable () -> Unit) {
+fun KaamConnectTheme(
+  useHindiTypography: Boolean = false,
+  content: @Composable () -> Unit,
+) {
   MaterialTheme(
     colorScheme = KaamLightColorScheme,
-    typography = KaamTypography,
+    typography = buildKaamTypography(useHindiTypography = useHindiTypography),
     shapes = KaamShapes,
     content = content,
   )
